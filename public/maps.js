@@ -1,0 +1,2 @@
+window.loadMaps=(key)=>key?new Promise((ok)=>{if(window.google&&google.maps)return ok(true);window.__gm=()=>ok(true);const s=document.createElement('script');s.src='https://maps.googleapis.com/maps/api/js?key='+key+'&libraries=places&callback=__gm';s.onerror=()=>ok(false);document.head.appendChild(s)}):Promise.resolve(false);
+window.mkMap=(el,c)=>new google.maps.Map(el,{center:c,zoom:15,disableDefaultUI:true,zoomControl:true});

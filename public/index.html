@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Dropmate: freelance pickup & drop</title>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#eef1ee;--card:#fff;--ink:#1b1f24;--mut:#5d6670;--line:#d5dad5;--yel:#ffc21a;--blue:#1f5fff;--ok:#12805c;--bad:#c62f2f}
+@media(prefers-color-scheme:dark){:root{--bg:#15181c;--card:#1f2328;--ink:#eef1ee;--mut:#9aa4ae;--line:#323a42}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 'Bricolage Grotesque',system-ui,sans-serif}
+header{display:flex;justify-content:space-between;align-items:center;padding:14px 18px;border-bottom:4px dashed var(--yel)}
+h1{margin:0;font-size:22px;font-weight:800;letter-spacing:-.5px}h2{font-size:18px;margin:0 0 10px}
+main{max-width:760px;margin:0 auto;padding:16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:14px}
+input,select{width:100%;padding:11px;margin:4px 0 10px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink);font:inherit}
+button{font:inherit;font-weight:600;padding:11px 16px;border:0;border-radius:10px;background:var(--yel);color:#1b1f24;cursor:pointer}
+button.ghost{background:transparent;border:1px solid var(--line);color:var(--ink)}button:focus-visible,input:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
+.row{display:flex;gap:10px}.row>*{flex:1}.job{border-top:1px solid var(--line);padding:12px 0}.job:first-of-type{border:0}
+.pill{display:inline-block;padding:2px 10px;border-radius:99px;font-size:13px;font-weight:600;background:var(--line)}
+.open{background:var(--yel);color:#1b1f24}.accepted,.picked_up{background:var(--blue);color:#fff}.delivered{background:var(--ok);color:#fff}
+.big{font-size:34px;font-weight:800}.mut{color:var(--mut);font-size:14px}.err{color:var(--bad);min-height:22px;font-weight:600}
+nav{display:flex;gap:8px;margin-bottom:14px}nav button{flex:1}
+a{color:var(--blue)}
+.map{height:240px;border-radius:12px;margin-top:10px}[hidden]{display:none!important}header>div{display:flex;gap:8px;align-items:center}.bad{background:var(--bad);color:#fff}</style></head><body>
+<header><h1>Dropmate</h1><div id="who"></div></header>
+<main id="app"></main>
+<script src="/maps.js"></script>
+<script>
+const $=(s)=>document.querySelector(s);let S={token:localStorage.getItem('t'),user:null,cfg:{},maps:false,es:null,watch:null};
+const api=async(p,m='GET',b)=>{const r=await fetch('/api'+p,{method:m,headers:{'Content-Type':'application/json',...(S.token?{Authorization:'Bearer '+S.token}:{})},body:b?JSON.stringify(b):undefined});const d=await r.json();if(!r.ok)throw new Error(d.error||'Something went wrong');return d};
+const money=(n)=>'₹'+Number(n).toFixed(2).replace(/\.00$/,'');
+const esc=(s)=>String(s).replace(/[&<>"]/g,(c)=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const label={open:'Open',accepted:'Accepted',picked_up:'Picked up',delivered:'Delivered'};
+const setErr=(m)=>{const e=$('#err');if(e)e.textContent=m||''};
+async function boot(){S.cfg=await (await fetch('/api/config')).json();S.maps=await loadMaps(S.cfg.mapsKey);S.token?home():authView()}
+function authView(role='company'){
+ $('#who').innerHTML='';$('#app').innerHTML=`<div class="card"><h2>${role==='company'?'Post deliveries for your brand':'Earn by delivering nearby'}</h2>
+ <nav><button class="${role==='company'?'':'ghost'}" onclick="authView('company')">I'm a company</button><button class="${role==='partner'?'':'ghost'}" onclick="authView('partner')">I'm a rider</button></nav>
+ <label>Name<input id="n" autocomplete="name"></label><label>Email<input id="e" type="email" autocomplete="email"></label><label>Password<input id="p" type="password" autocomplete="current-password"></label>
+ <p class="err" id="err"></p><div class="row"><button onclick="auth('login','${role}')">Log in</button><button class="ghost" onclick="auth('register','${role}')">Create account</button></div></div>`}
+async function auth(kind,role){try{const d=await api('/'+kind,'POST',{role,name:$('#n').value||'x',email:$('#e').value,password:$('#p').value});S.token=d.token;localStorage.setItem('t',d.token);home()}catch(e){setErr(e.message)}}
+function logout(){localStorage.removeItem('t');S.token=null;S.es?.close();if(S.watch)navigator.geolocation.clearWatch(S.watch);S.watch=null;authView()}
+// ---------- push alerts ----------
+const canPush=()=>S.cfg.vapid&&'serviceWorker' in navigator&&'PushManager' in window&&'Notification' in window;
+async function subscribePush(){const reg=await navigator.serviceWorker.register('/sw.js');const k=S.cfg.vapid.replace(/-/g,'+').replace(/_/g,'/');
+ const key=Uint8Array.from(atob(k+'='.repeat((4-k.length%4)%4)),(c)=>c.charCodeAt(0));
+ const sub=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:key});await api('/push/subscribe','POST',{subscription:sub})}
+async function enablePush(){try{if(await Notification.requestPermission()==='granted'){await subscribePush();home()}}catch(e){alert('Could not turn on alerts: '+e.message)}}
+async function notesCard(){const {notes}=await api('/notifications');return `<div class="card"><h2>Updates</h2>${notes.length?notes.slice(0,5).map((n)=>`<div class="job"><b>${esc(n.title)}</b><div class="mut">${esc(n.body)} · ${new Date(n.at).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})}</div></div>`).join(''):'<p class="mut">Delivery updates will show up here.</p>'}</div>`}
+// ---------- routing after login ----------
+async function home(){try{S.user=(await api('/me')).user}catch{return logout()}
+ const u=S.user,pb=canPush()&&Notification.permission==='default'?'<button class="ghost" onclick="enablePush()">Turn on alerts</button>':'';
+ $('#who').innerHTML=`<span class="mut">${esc(u.name)}${u.rating?' ★'+u.rating:''}</span>${pb}<button class="ghost" onclick="logout()">Log out</button>`;
+ if(canPush()&&Notification.permission==='granted')subscribePush().catch(()=>{});
+ if(u.role==='admin')return admin();if(u.kyc!=='approved')return kyc();u.role==='company'?company():partner()}
+// ---------- document verification ----------
+function kyc(){const k=S.user.kyc,docs=S.cfg.kycDocs[S.user.role],who=S.user.role==='partner'?'rider':'business';
+ $('#app').innerHTML=`<div class="card"><h2>Verify your ${who} account</h2>`+(k==='pending'?'<p>Our AI is checking your document, then a reviewer confirms it. You can start as soon as it is approved.</p><button onclick="home()">Check status</button>':
+ `<p class="mut">${k==='rejected'?'Your last upload was rejected: '+esc(S.user.kycNote||'unreadable document')+'. Upload it again.':'Upload a government-issued document before '+(S.user.role==='partner'?'accepting':'posting')+' jobs.'}</p>
+ <label>Document type<select id="dt">${docs.map((d)=>`<option>${d}</option>`).join('')}</select></label><label>Document number<input id="dn"></label>
+ <label>Photo or PDF (max 2 MB)<input id="df" type="file" accept="image/png,image/jpeg,application/pdf"></label><p class="err" id="err"></p><button onclick="sendKyc()">Submit for review</button>`)+'</div>'}
+async function sendKyc(){const f=$('#df').files[0];if(!f)return setErr('Attach your document');
+ const file=await new Promise((r)=>{const x=new FileReader();x.onload=()=>r(x.result);x.readAsDataURL(f)});
+ try{await api('/kyc','POST',{docType:$('#dt').value,docNumber:$('#dn').value,file});home()}catch(e){setErr(e.message)}}
+async function admin(){const [{items},{alerts},ag]=await Promise.all([api('/admin/kyc'),api('/admin/alerts'),api('/admin/agents')]);S.tab=S.tab||'docs';
+ const pill=(v,t)=>`<span class="pill ${v==='approve'?'delivered':v==='reject'?'bad':'open'}">${t||v}</span>`;
+ const docs=items.length?items.map((i)=>`<div class="job"><b>${esc(i.name)}</b> (${i.role}) · ${esc(i.docType)} ${esc(i.docMasked)}
+ <div>${i.ai?pill(i.ai.verdict,'AI: '+i.ai.verdict+' '+Math.round(i.ai.confidence*100)+'%')+(i.ai.reasons||[]).map((r)=>`<div class="mut">${esc(r)}</div>`).join(''):'<span class="mut">AI check running…</span>'}</div>
+ <div><a target="_blank" rel="noopener" href="/api/admin/kyc/${i.id}/file?token=${S.token}">Open document</a></div><div class="row"><button onclick="decide('${i.id}','approve')">Approve</button><button class="ghost" onclick="decide('${i.id}','reject')">Reject</button></div></div>`).join(''):'<p class="mut">Nothing waiting for review.</p>';
+ const risk=alerts.length?alerts.map((a)=>`<div class="job"><span class="pill ${a.status==='open'?'bad':'open'}">${a.status==='open'?'Held':'Flagged'}</span> <b>${esc(a.type)}</b> · ${esc(a.userName)} · risk ${a.score}/100
+ ${a.reasons.map((r)=>`<div class="mut">${esc(r)}</div>`).join('')}${a.ai?`<div><i>${esc(a.ai)}</i></div>`:''}
+ <div class="row">${a.status==='open'?`<button onclick="alertDecide('${a.id}','release')">Release</button><button class="ghost" onclick="alertDecide('${a.id}','block')">Block</button>`:`<button class="ghost" onclick="alertDecide('${a.id}','dismiss')">Dismiss</button>`}</div></div>`).join(''):'<p class="mut">No risk alerts.</p>';
+ $('#app').innerHTML=`<div class="card mut">AI agents: ${ag.llm?'Claude connected ('+esc(ag.model)+', '+ag.stats.calls+' calls)':'rules only. Set ANTHROPIC_API_KEY to turn on AI image checks and analyst notes'} · auto-approve ${ag.autoApprove?'on':'off'}</div>
+ <nav><button class="${S.tab==='docs'?'':'ghost'}" onclick="S.tab='docs';admin()">Documents (${items.length})</button><button class="${S.tab==='risk'?'':'ghost'}" onclick="S.tab='risk';admin()">Payment risk (${alerts.length})</button></nav>
+ <div class="card">${S.tab==='docs'?docs:risk}</div>`}
+async function alertDecide(id,decision){try{await api('/admin/alerts/'+id,'POST',{decision});admin()}catch(e){alert(e.message)}}
+async function decide(id,decision){const note=decision==='reject'?prompt('Reason for rejection'):'';await api('/admin/kyc/'+id,'POST',{decision,note});admin()}
+// ---------- ratings ----------
+const rateBlock=(j,side)=>j.ratings?.[side]?`<div class="mut">You rated this ${j.ratings[side].stars} ★</div>`:`<div class="row"><select id="s${j.id}">${[5,4,3,2,1].map((n)=>`<option value="${n}">${n} ★</option>`).join('')}</select><input id="c${j.id}" placeholder="Feedback (optional)"><button class="ghost" onclick="rate('${j.id}')">Rate</button></div>`;
+async function rate(id){try{await api(`/jobs/${id}/rate`,'POST',{rating:$('#s'+id).value,comment:$('#c'+id).value});home()}catch(e){alert(e.message)}}
+// ---------- company ----------
+function auto(a,la,lo){const ac=new google.maps.places.Autocomplete($('#'+a),{componentRestrictions:{country:'in'},fields:['geometry','formatted_address']});
+ ac.addListener('place_changed',()=>{const p=ac.getPlace();if(!p.geometry)return;$('#'+a).value=p.formatted_address;$('#'+la).value=p.geometry.location.lat();$('#'+lo).value=p.geometry.location.lng()})}
+async function company(){const {jobs}=await api('/jobs');
+ $('#app').innerHTML=`<div class="card"><div class="mut">Wallet balance</div><div class="big">${money(S.user.wallet)}</div>
+ <div class="row"><input id="amt" type="number" placeholder="Amount to add (₹)"><button onclick="topup()">Add funds</button></div></div>
+ <div class="card"><h2>Post a delivery</h2><input id="item" placeholder="What's being delivered (e.g. 2 grocery bags)">
+ <input id="pa" placeholder="Pickup address (store)"><div class="row ll"><input id="pla" type="number" step="any" placeholder="Pickup lat"><input id="plo" type="number" step="any" placeholder="Pickup lng"></div>
+ <input id="da" placeholder="Drop address (customer)"><div class="row ll"><input id="dla" type="number" step="any" placeholder="Drop lat"><input id="dlo" type="number" step="any" placeholder="Drop lng"></div>
+ <input id="pay" type="number" placeholder="Rider payout (₹, min 10)"><p class="err" id="err"></p><button onclick="post()">Publish job</button></div>
+ <div class="card"><h2>Your jobs</h2>${jobs.length?jobs.map((j)=>`<div class="job"><span class="pill ${j.status}">${label[j.status]}</span> <b>${esc(j.item)}</b> · ${money(j.payout)}${j.tip?' · tip '+money(j.tip):''}${j.paymentStatus==='held'?' · payment held for security review':''}
+ <div class="mut">${esc(j.pickup.address)} to ${esc(j.drop.address)}${j.partner?' · Rider: '+esc(j.partner):''}</div>
+ ${['accepted','picked_up'].includes(j.status)?`<button class="ghost" onclick="track('${j.id}')">Track live</button><div id="t${j.id}" class="mut"></div>`:''}
+ ${j.status!=='delivered'?`<button class="ghost" onclick="navigator.clipboard.writeText(location.origin+'/r/${j.receiverToken}');this.textContent='Link copied'">Copy customer link</button>`:rateBlock(j,'byCompany')}</div>`).join(''):'<p class="mut">No jobs yet. Add funds, then publish your first delivery.</p>'}</div>`+await notesCard();
+ if(S.maps){document.querySelectorAll('.ll').forEach((e)=>e.hidden=true);auto('pa','pla','plo');auto('da','dla','dlo')}}
+async function topup(){try{const d=await api('/wallet/topup','POST',{amount:$('#amt').value});if(d.held)alert(d.message);home()}catch(e){alert(e.message)}}
+async function post(){try{const f=(id)=>$(id).value;await api('/jobs','POST',{item:f('#item'),payout:+f('#pay'),pickup:{address:f('#pa'),lat:+f('#pla'),lng:+f('#plo')},drop:{address:f('#da'),lat:+f('#dla'),lng:+f('#dlo')}});home()}catch(e){setErr(e.message)}}
+function track(id){S.es?.close();const el=$('#t'+id);let map,mk;el.innerHTML=S.maps?`<div class="map" id="m${id}"></div><div id="x${id}"></div>`:'';
+ S.es=new EventSource(`/api/jobs/${id}/stream?token=${S.token}`);
+ S.es.onmessage=(m)=>{const j=JSON.parse(m.data),L=j.partnerLoc;if(j.status==='delivered'){S.es.close();S.es=null;return home()}
+  const t=L?`${label[j.status]}. Rider updated ${new Date(L.at).toLocaleTimeString()}`:label[j.status]+'. Waiting for rider location…';
+  if(!S.maps)return el.textContent=t;$('#x'+id).textContent=t;if(!L)return;const c={lat:L.lat,lng:L.lng};
+  if(!map){map=mkMap($('#m'+id),c);mk=new google.maps.Marker({map,position:c,title:'Rider'});new google.maps.Marker({map,position:{lat:j.drop.lat,lng:j.drop.lng},label:'D'})}else{mk.setPosition(c);map.panTo(c)}}}
+// ---------- partner ----------
+function getLoc(){return new Promise((r)=>navigator.geolocation?navigator.geolocation.getCurrentPosition((p)=>r({lat:p.coords.latitude,lng:p.coords.longitude}),()=>r(null),{timeout:5000}):r(null))}
+function drawRoute(a,loc){const map=mkMap($('#rm'),loc),r=new google.maps.DirectionsRenderer({map}),req={origin:loc,destination:{lat:a.drop.lat,lng:a.drop.lng},travelMode:'DRIVING',provideRouteAlternatives:true,drivingOptions:{departureTime:new Date(),trafficModel:'bestguess'}};
+ if(a.status==='accepted')req.waypoints=[{location:{lat:a.pickup.lat,lng:a.pickup.lng},stopover:true}];
+ new google.maps.DirectionsService().route(req,(res,st)=>{if(st!=='OK')return;const t=(x)=>x.legs.reduce((s,l)=>s+(l.duration_in_traffic||l.duration).value,0);let best=0;res.routes.forEach((x,i)=>{if(t(x)<t(res.routes[best]))best=i});
+  r.setDirections(res);r.setRouteIndex(best);$('#eta').textContent=`Fastest route: ${Math.round(t(res.routes[best])/60)} min with current traffic${res.routes.length>1?' (best of '+res.routes.length+')':''}`})}
+async function partner(){const loc=await getLoc(),{mine}=await api('/jobs');
+ const adv=loc?await api(`/agent/advice?lat=${loc.lat}&lng=${loc.lng}`).catch(()=>null):null;
+ const active=mine.find((j)=>['accepted','picked_up'].includes(j.status)),done=mine.filter((j)=>j.status==='delivered').slice(0,5);
+ if(active&&!S.watch&&navigator.geolocation)S.watch=navigator.geolocation.watchPosition((p)=>api('/location','POST',{lat:p.coords.latitude,lng:p.coords.longitude}).catch(()=>{}),()=>{},{enableHighAccuracy:true,maximumAge:5000});
+ if(!active&&S.watch){navigator.geolocation.clearWatch(S.watch);S.watch=null}
+ const dest=active&&(active.status==='accepted'?active.pickup:active.drop),nu=adv&&adv.nextUp;
+ $('#app').innerHTML=`<div class="card"><div class="mut">Earnings (after 10% platform fee, tips are yours in full)</div><div class="big">${money(S.user.wallet)}</div>
+ <div class="row"><input id="amt" type="number" placeholder="Withdraw (₹)"><button class="ghost" onclick="withdraw()">Withdraw</button></div></div>
+ ${active?`<div class="card"><h2>Current job</h2><b>${esc(active.item)}</b> · ${money(active.payout)}<p class="mut">Pickup: ${esc(active.pickup.address)}<br>Drop: ${esc(active.drop.address)}</p>
+ <div class="map" id="rm" hidden></div><div id="eta" class="mut"></div>
+ <div class="row"><a href="https://www.google.com/maps/dir/?api=1&destination=${dest.lat},${dest.lng}" target="_blank" rel="noopener"><button class="ghost" style="width:100%">Open in Google Maps</button></a>
+ <button onclick="step('${active.id}','${active.status==='accepted'?'picked_up':'delivered'}')">${active.status==='accepted'?'Mark picked up':'Mark delivered'}</button></div>
+ ${nu?`<p class="mut">Next up: ${esc(nu.item)} from ${esc(nu.company)} (${money(nu.payout)}) picks up ${nu.gapKm} km from your drop. Accept it after this delivery.</p>`:''}</div>`:''}
+ <div class="card"><h2>Smart picks near you</h2>${adv&&adv.tip?`<p>${esc(adv.tip)}</p>`:''}${loc?'':'<p class="mut">Turn on location to get ranked suggestions.</p>'}
+ ${adv&&adv.ranked.length?adv.ranked.map((j)=>`<div class="job">${j.best?'<span class="pill open">Best pick</span> ':''}<b>${esc(j.company)}</b>${j.companyRating?' ★'+j.companyRating:''} · ${esc(j.item)} · <b>${money(j.payout)}</b>
+ <div class="mut">${esc(j.why)}</div><div class="mut">${esc(j.pickup.address)} to ${esc(j.drop.address)}</div><button ${active?'disabled':''} onclick="accept('${j.id}')">Accept job</button></div>`).join(''):`<p class="mut">No open jobs nearby. ${adv&&adv.hotspot?esc(adv.hotspot):'This list refreshes every 15 seconds.'}</p>`}</div>
+ ${done.length?`<div class="card"><h2>Recent deliveries</h2>${done.map((j)=>`<div class="job"><b>${esc(j.item)}</b> · ${esc(j.company)}${j.tip?' · tip '+money(j.tip):''}${j.paymentStatus==='held'?' · payment under review':''}${j.ratings&&j.ratings.byReceiver?' · customer gave '+j.ratings.byReceiver.stars+' ★':''}<div>${rateBlock(j,'byPartner')}</div></div>`).join('')}</div>`:''}
+ <p class="err" id="err"></p>`+await notesCard();
+ if(active&&S.maps&&loc){$('#rm').hidden=false;drawRoute(active,loc)}}
+async function accept(id){try{await api(`/jobs/${id}/accept`,'POST');home()}catch(e){setErr(e.message);setTimeout(home,1500)}}
+async function step(id,status){try{await api(`/jobs/${id}/status`,'POST',{status});home()}catch(e){setErr(e.message)}}
+async function withdraw(){try{const d=await api('/wallet/withdraw','POST',{amount:$('#amt').value});if(d.held)alert(d.message);home()}catch(e){setErr(e.message)}}
+setInterval(()=>{if(S.user&&S.user.kyc==='approved'&&!S.es&&!document.activeElement?.matches('input,select'))home()},15000);
+boot();
+</script></body></html>

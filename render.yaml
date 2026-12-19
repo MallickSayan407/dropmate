@@ -1,0 +1,16 @@
+services:
+  - type: web
+    name: dropmate
+    runtime: docker
+    plan: starter
+    envVars:
+      - { key: JWT_SECRET, generateValue: true }
+      - { key: DB_FILE, value: /data/data.json }
+      - { key: UPLOAD_DIR, value: /data/uploads }
+      - { key: ADMIN_EMAIL, sync: false }
+      - { key: GOOGLE_MAPS_KEY, sync: false }
+      - { key: ANTHROPIC_API_KEY, sync: false }
+      - { key: TRUST_PROXY, value: '1' }
+      - { key: VAPID_PUBLIC, sync: false }
+      - { key: VAPID_PRIVATE, sync: false }
+    disk: { name: data, mountPath: /data, sizeGB: 1 }
